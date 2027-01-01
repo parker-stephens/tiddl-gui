@@ -465,9 +465,15 @@ main { flex: 1; padding: 0; overflow: hidden; display: flex; flex-direction: col
 .btn-login-big:hover:not(:disabled) {
   background: var(--color-accent-light); box-shadow: 0 6px 22px var(--color-accent-glow);
 }
-#login-status { font-size: 0.86rem; margin-top: var(--sp-3); line-height: 1.65; }
-#login-status .error   { color: var(--color-error); }
-#login-status .success { color: var(--color-success); }
+#login-status, #mobile-login-status { font-size: 0.86rem; margin-top: var(--sp-3); line-height: 1.65; }
+#login-status .error,   #mobile-login-status .error   { color: var(--color-error); }
+#login-status .success, #mobile-login-status .success { color: var(--color-success); }
+.mobile-login-steps {
+  color: var(--color-text-muted); font-size: 0.85rem; line-height: 1.6;
+  padding-left: 1.25rem; margin-bottom: var(--sp-4);
+}
+.mobile-login-step2 { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.mobile-login-step2 input { flex: 1 1 14rem; min-width: 0; }
 .login-link {
   display: inline-block; background: var(--color-surface-2);
   border: 1px solid var(--color-border); border-radius: var(--r);
