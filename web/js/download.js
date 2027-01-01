@@ -11,7 +11,7 @@
  * on slow connections without hanging indefinitely.
  */
 
-import { proxied, getMetadataEnable, getMetadataCover, getCoverSave, getCoverAllowed, getCoverSize, getMetadataLyrics, getLyricsTimestamps, getAtmosFilter } from "./config.js";
+import { proxied, getMetadataEnable, getMetadataCover, getCoverSave, getCoverAllowed, getCoverSize, getMetadataLyrics, getLyricsTimestamps, getAtmosFilter, QUALITY_LABELS } from "./config.js";
 import { timedFetch, SEGMENT_TIMEOUT_MS, API_TIMEOUT_MS } from "./http.js";
 import { getTrackStream, getVideoStream, getTrack, getAlbum, getAllAlbumItems, getPlaylist, getAllPlaylistItems, getAllMixItems, getArtistAlbums, getArtistSingles, getTrackLyrics, search } from "./api.js";
 
@@ -1149,6 +1149,46 @@ function assertStreamAudioModeAllowed(streamInfo) {
   }
 }
 
+// ─── Dolby Atmos fallback (alternate stream requests) ─────────────────────
+
+const ALTERNATE_STREAM_QUALITIES = ["HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"];
+const ALTERNATE_STREAM_MODES = ["STREAM", "OFFLINE"];
+/** Stop re-requesting after this many tracks in a row got nothing better. */
+const ALTERNATE_STREAM_GIVE_UP_AFTER = 3;
+let alternateStreamMisses = 0;
+
+/**
+ * After Tidal returned a stream in the wrong mix (e.g. Dolby Atmos while the
+ * filter wants stereo), re-request the same track with the other quality tiers
+ * and playback modes, lossless tiers first, and return the first stream in the
+ * wanted mix, or null. Whether Tidal honours this depends on the login client,
+ * so after a few tracks in a row with no luck it stops trying for the session.
+ */
+async function requestStreamInWantedMode(trackId, tried, onProgress) {
+  if (alternateStreamMisses >= ALTERNATE_STREAM_GIVE_UP_AFTER) return null;
+  const qualities = [tried.quality, ...ALTERNATE_STREAM_QUALITIES.filter((q) => q !== tried.quality)];
+  for (const q of qualities) {
+    for (const playbackMode of ALTERNATE_STREAM_MODES) {
+      if (q === tried.quality && playbackMode === tried.playbackMode) continue;
+      onProgress?.(0, 1, `Tidal sent the wrong mix; trying ${QUALITY_LABELS[q] || q} (${playbackMode})…`);
+      try {
+        const streamRes = await getTrackStream(trackId, q, { includeRequestMeta: true, playbackMode });
+        const streamInfo = streamRes?.data ?? streamRes;
+        assertStreamAudioModeAllowed(streamInfo);
+        const parsedManifest = parseStreamManifest(streamInfo);
+        ensureStreamIsDownloadable(parsedManifest);
+        alternateStreamMisses = 0;
+        const requestMeta = streamRes?.requestMeta || { usedProxy: false };
+        return { streamInfo, parsedManifest, quality: q, requestMeta, playbackMode };
+      } catch {
+        // Wrong mix again, or this tier is unavailable — try the next one.
+      }
+    }
+  }
+  alternateStreamMisses++;
+  return null;
+}
+
 // ─── Dolby Atmos fallback (stereo / Atmos counterparts) ───────────────────
 
 /**
@@ -1413,12 +1453,20 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
   }
 
   onProgress?.(0, 1, `Getting stream for "${title}"…`);
-  const initial = await getTrackStreamWithFallback(trackId, quality, onProgress);
+  let initial = await getTrackStreamWithFallback(trackId, quality, onProgress);
+  let streamNote;
   try {
     assertStreamAudioModeAllowed(initial.streamInfo);
   } catch (err) {
-    err.track = track;
-    throw err;
+    if (!isAtmosFilteredError(err)) throw err;
+    const alternate = await requestStreamInWantedMode(trackId, initial, onProgress);
+    if (!alternate) {
+      err.track = track;
+      throw err;
+    }
+    initial = alternate;
+    const modeLabel = getAtmosFilter() === "only" ? "Dolby Atmos" : "stereo";
+    streamNote = `Used the ${modeLabel} stream at ${QUALITY_LABELS[alternate.quality] || alternate.quality} quality`;
   }
   let streamQuality = initial.quality;
   let segmentStrategy = getSegmentStrategyFromRequestMeta(initial.requestMeta);
@@ -1493,7 +1541,7 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
     }
   }
 
-  return { data, extension, title, artist, rawTitle, rawArtist, trackNumber, discNumber, albumTitle, albumArtist, year, isrc, copyright, coverHash, lyrics };
+  return { data, extension, title, artist, rawTitle, rawArtist, trackNumber, discNumber, albumTitle, albumArtist, year, isrc, copyright, coverHash, lyrics, note: streamNote };
 }
 
 /**
@@ -1517,7 +1565,8 @@ async function fetchTrackData(trackId, quality, onProgress) {
     }
     onProgress?.(0, 1, `Downloading the ${modeLabel} version (track ${counterpartId})…`);
     const td = await fetchTrackDataWithRetry(counterpartId, quality, onProgress);
-    return { ...td, note: `Used the ${modeLabel} version (track ${counterpartId})` };
+    const note = `Used the ${modeLabel} version (track ${counterpartId})`;
+    return { ...td, note: td.note ? `${note}; ${td.note}` : note };
   }
 }
 
