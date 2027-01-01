@@ -217,6 +217,18 @@ export function setAllQualitiesMode(v) { setSetting("tiddl_all_qualities", v ? "
 export function getPreferredFormat()   { return getSetting("tiddl_preferred_format", "flac"); }
 export function setPreferredFormat(v)  { setSetting("tiddl_preferred_format", v); }
 
+// ─── Dolby Atmos filter ───────────────────────────────────────────────────────
+
+/**
+ * Controls immersive (Dolby Atmos / Sony 360) streams, which Tidal serves as
+ * M4A regardless of the requested quality tier.
+ * "skip"  — skip tracks and releases that only come as Dolby Atmos (default).
+ * "allow" — download whatever Tidal returns.
+ * "only"  — download only Dolby Atmos streams; skip stereo ones.
+ */
+export function getAtmosFilter()       { return getSetting("tiddl_atmos_filter", "skip"); }
+export function setAtmosFilter(v)      { setSetting("tiddl_atmos_filter", v); }
+
 /** Labels for all quality tiers. */
 export const QUALITY_LABELS = {
   LOW: "Low", HIGH: "High", LOSSLESS: "HiFi", HI_RES_LOSSLESS: "Max",

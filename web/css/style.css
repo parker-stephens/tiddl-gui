@@ -1007,6 +1007,7 @@ main { flex: 1; padding: 0; overflow: hidden; display: flex; flex-direction: col
 .dl-sub-item--active  { background: var(--color-accent-soft); }
 .dl-sub-item--done    { background: rgba(79,208,140,.04); }
 .dl-sub-item--failed  { background: var(--color-error-soft); }
+.dl-sub-item--skipped { opacity: .6; }
 
 .dl-sub-item-details { flex: 1; min-width: 0; }
 .dl-sub-item-title {
@@ -1025,6 +1026,7 @@ main { flex: 1; padding: 0; overflow: hidden; display: flex; flex-direction: col
 }
 .dl-sub-item--done   .dl-sub-item-bar-fill { background: var(--color-success); }
 .dl-sub-item--failed .dl-sub-item-bar-fill { background: var(--color-error); width: 100%; }
+.dl-sub-item--skipped .dl-sub-item-bar-fill { background: var(--color-warn); }
 
 .dl-sub-item-icon {
   font-size: 0.75rem; flex-shrink: 0;
@@ -1032,6 +1034,7 @@ main { flex: 1; padding: 0; overflow: hidden; display: flex; flex-direction: col
 }
 .dl-sub-item--done   .dl-sub-item-icon { color: var(--color-success); }
 .dl-sub-item--failed .dl-sub-item-icon { color: var(--color-error); }
+.dl-sub-item--skipped .dl-sub-item-icon { color: var(--color-warn); }
 
 /* Log view: the log box sits flush inside the view */
 .dl-status-view > .log-box {
