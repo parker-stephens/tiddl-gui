@@ -6,6 +6,7 @@ const LOGIN_SUCCESS_REDIRECT_DELAY_MS = 800;
 
 import {
   getDeviceAuth, pollDeviceAuth, logout,
+  getMobileLoginUrl, completeMobileLogin,
   isLoggedIn, loadAuth, saveAuth,
 } from "./auth.js";
 import {
@@ -433,22 +434,8 @@ async function startLogin() {
       }
       try {
         const authResponse = await pollDeviceAuth(deviceAuth.deviceCode);
-        saveAuth({
-          token: authResponse.access_token,
-          refresh_token: authResponse.refresh_token,
-          expires_at: Math.floor(Date.now() / 1000) + authResponse.expires_in,
-          user_id: String(authResponse.user_id),
-          country_code: authResponse.user?.countryCode || "US",
-          username: authResponse.user?.username || authResponse.user?.email || "User",
-        });
-        setHtml(loginStatus, '<span class="success">\u2713 Logged in successfully!</span>');
+        finishLogin(authResponse, "tv", loginStatus);
         loginBtn.disabled = false;
-        updateAuthBadge();
-        sessionStorage.setItem("tiddl_session_welcome", "1");
-        setTimeout(() => {
-          activateTab("library");
-          loadLibraryIfNeeded();
-        }, LOGIN_SUCCESS_REDIRECT_DELAY_MS);
       } catch (err) {
         if (err?.error === "authorization_pending") {
           const secsLeft = Math.max(0, Math.round((endAt - Date.now()) / 1000));
@@ -477,6 +464,61 @@ async function startLogin() {
       : "";
     setHtml(loginStatus, `<span class="error">Failed to start login: ${escHtml(msg)}${hint}</span>`);
     loginBtn.disabled = false;
+  }
+}
+
+/** Store tokens from either sign-in flow and move on to the library. */
+function finishLogin(authResponse, client, statusEl) {
+  saveAuth({
+    token: authResponse.access_token,
+    refresh_token: authResponse.refresh_token,
+    expires_at: Math.floor(Date.now() / 1000) + authResponse.expires_in,
+    user_id: String(authResponse.user_id ?? authResponse.user?.userId),
+    country_code: authResponse.user?.countryCode || "US",
+    username: authResponse.user?.username || authResponse.user?.email || "User",
+    client,
+  });
+  setHtml(statusEl, '<span class="success">\u2713 Logged in successfully!</span>');
+  updateAuthBadge();
+  sessionStorage.setItem("tiddl_session_welcome", "1");
+  setTimeout(() => {
+    activateTab("library");
+    loadLibraryIfNeeded();
+  }, LOGIN_SUCCESS_REDIRECT_DELAY_MS);
+}
+
+async function startMobileLogin() {
+  const status = $("mobile-login-status");
+  const step2 = $("mobile-login-step2");
+  try {
+    const url = await getMobileLoginUrl();
+    window.open(url, "_blank", "noopener");
+    setHtml(status,
+      `<p>If no tab opened, use this link:</p>
+       <a href="${escHtml(url)}" target="_blank" rel="noopener" class="login-link">Open Tidal sign-in</a>`
+    );
+    step2?.classList.remove("hidden");
+    $("mobile-login-url")?.focus();
+  } catch (err) {
+    setHtml(status, `<span class="error">Failed to start sign-in: ${escHtml(err?.message || String(err))}</span>`);
+  }
+}
+
+async function finishMobileLogin() {
+  const status = $("mobile-login-status");
+  const btn = $("btn-mobile-login-finish");
+  btn.disabled = true;
+  setHtml(status, '<span class="spinner"></span> Signing in\u2026');
+  try {
+    const authResponse = await completeMobileLogin($("mobile-login-url")?.value);
+    finishLogin(authResponse, "mobile", status);
+    $("mobile-login-step2")?.classList.add("hidden");
+    $("mobile-login-url").value = "";
+  } catch (err) {
+    const msg = err?.error_description || err?.message || JSON.stringify(err);
+    setHtml(status, `<span class="error">Error: ${escHtml(msg)}</span>`);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -2196,6 +2238,9 @@ export function init() {
 
   // Auth
   $("btn-login")?.addEventListener("click", startLogin);
+  $("btn-mobile-login")?.addEventListener("click", startMobileLogin);
+  $("btn-mobile-login-finish")?.addEventListener("click", finishMobileLogin);
+  $("mobile-login-url")?.addEventListener("keydown", (e) => { if (e.key === "Enter") finishMobileLogin(); });
   $("btn-logout")?.addEventListener("click", handleLogout);
 
   // Download status panel tab switching

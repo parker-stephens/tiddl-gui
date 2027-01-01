@@ -322,6 +322,25 @@
             <div id="login-status"></div>
           </div>
 
+          <div class="auth-card">
+            <h2 class="auth-card-heading">Sign in for stereo downloads</h2>
+            <p>The login above uses Tidal&rsquo;s TV client, which gets Dolby Atmos streams for tracks that have them. This login uses Tidal&rsquo;s Android hi-res client instead, so Tidal sends stereo (FLAC) streams.</p>
+            <ol class="mobile-login-steps">
+              <li>Click the button and sign in to Tidal in the new tab.</li>
+              <li>Tidal then opens a page that may say &ldquo;Oops&rdquo; or &ldquo;not found&rdquo;. That&rsquo;s expected: copy that page&rsquo;s full address from the address bar.</li>
+              <li>Paste it below and click Finish.</li>
+            </ol>
+            <button id="btn-mobile-login" class="btn-login-big">
+              <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>
+              Sign in with mobile client
+            </button>
+            <div id="mobile-login-step2" class="hidden mobile-login-step2">
+              <input id="mobile-login-url" type="text" placeholder="https://tidal.com/android/login/auth?code=…" autocomplete="off" spellcheck="false" />
+              <button id="btn-mobile-login-finish" class="btn-secondary">Finish sign-in</button>
+            </div>
+            <div id="mobile-login-status"></div>
+          </div>
+
           <div class="auth-features">
             <div class="auth-feature">
               <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>

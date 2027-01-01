@@ -1,7 +1,8 @@
 /**
  * tiddl-web — authentication module
  *
- * Implements the TIDAL device-code OAuth2 flow, token storage in
+ * Implements the TIDAL device-code OAuth2 flow (TV client), the PKCE flow
+ * (mobile client, stereo streams), token storage in
  * localStorage, and automatic token refresh.
  *
  * All HTTP calls now go through robustFetch (from http.js) so they have
@@ -124,23 +125,103 @@ export async function pollDeviceAuth(deviceCode) {
   );
 }
 
+// ─── Mobile client (PKCE) flow ─────────────────────────────────────────────
+
+/**
+ * Tidal's Android hi-res client. Unlike the default TV client it does not
+ * advertise Dolby Atmos support, so Tidal sends stereo streams to it. It is a
+ * public client: it signs in with the PKCE authorization-code flow and has no
+ * client secret.
+ */
+export const MOBILE_CLIENT_ID = "6BDSRdpK9hqEBTgU";
+const MOBILE_REDIRECT_URI = "https://tidal.com/android/login/auth";
+const MOBILE_LOGIN_URL = "https://login.tidal.com/authorize";
+const PKCE_STORAGE_KEY = "tiddl_mobile_pkce";
+
+function base64Url(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function randomBytes(n) {
+  return crypto.getRandomValues(new Uint8Array(n));
+}
+
+/**
+ * Step 1 — build the login.tidal.com URL for the mobile client and remember
+ * the PKCE verifier for step 2.
+ */
+export async function getMobileLoginUrl() {
+  const codeVerifier = base64Url(randomBytes(32));
+  const challenge = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier)));
+  const clientUniqueKey = Array.from(randomBytes(8), (b) => b.toString(16).padStart(2, "0")).join("");
+  sessionStorage.setItem(PKCE_STORAGE_KEY, JSON.stringify({ codeVerifier, clientUniqueKey }));
+  const params = new URLSearchParams({
+    response_type: "code",
+    redirect_uri: MOBILE_REDIRECT_URI,
+    client_id: MOBILE_CLIENT_ID,
+    lang: "EN",
+    appMode: "android",
+    client_unique_key: clientUniqueKey,
+    code_challenge: base64Url(challenge),
+    code_challenge_method: "S256",
+    restrict_signup: "true",
+  });
+  return `${MOBILE_LOGIN_URL}?${params}`;
+}
+
+/**
+ * Step 2 — exchange the code from the pasted redirect URL for tokens.
+ * Accepts the full redirect URL or just the code.
+ */
+export async function completeMobileLogin(pasted) {
+  const stored = JSON.parse(sessionStorage.getItem(PKCE_STORAGE_KEY) || "null");
+  if (!stored) throw new Error("Start the mobile sign-in again — the login session was lost.");
+  const text = String(pasted || "").trim();
+  let code = text;
+  try {
+    code = new URL(text).searchParams.get("code") || "";
+  } catch { /* not a URL — treat the text as the code itself */ }
+  if (!code) throw new Error("No code found in the pasted address.");
+  const json = await postForm(`${AUTH_URL}/token`, {
+    code,
+    client_id: MOBILE_CLIENT_ID,
+    grant_type: "authorization_code",
+    redirect_uri: MOBILE_REDIRECT_URI,
+    scope: "r_usr+w_usr+w_sub",
+    code_verifier: stored.codeVerifier,
+    client_unique_key: stored.clientUniqueKey,
+  });
+  sessionStorage.removeItem(PKCE_STORAGE_KEY);
+  return json;
+}
+
 // ─── Token refresh ─────────────────────────────────────────────────────────
 
 export async function refreshToken() {
   const auth = loadAuth();
   if (!auth?.refresh_token) throw new Error("No refresh token stored");
 
-  const json = await postFormWithBasicAuth(
-    `${AUTH_URL}/token`,
-    {
-      client_id: getClientId(),
-      refresh_token: auth.refresh_token,
-      grant_type: "refresh_token",
-      scope: "r_usr+w_usr+w_sub",
-    },
-    getClientId(),
-    getClientSecret()
-  );
+  // Refresh with the client that issued the tokens.
+  const json = auth.client === "mobile"
+    ? await postForm(`${AUTH_URL}/token`, {
+        client_id: MOBILE_CLIENT_ID,
+        refresh_token: auth.refresh_token,
+        grant_type: "refresh_token",
+        scope: "r_usr+w_usr+w_sub",
+      })
+    : await postFormWithBasicAuth(
+        `${AUTH_URL}/token`,
+        {
+          client_id: getClientId(),
+          refresh_token: auth.refresh_token,
+          grant_type: "refresh_token",
+          scope: "r_usr+w_usr+w_sub",
+        },
+        getClientId(),
+        getClientSecret()
+      );
 
   const updated = {
     ...auth,
