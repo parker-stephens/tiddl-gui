@@ -316,7 +316,7 @@ function upsertSubItemRow(rowIdx, subIdx, title, done, total, status) {
   if (titleEl) titleEl.textContent = title;
   subRow.className = `dl-sub-item dl-sub-item--${status}`;
   if (iconEl) {
-    iconEl.textContent = status === "done" ? "\u2713" : status === "failed" ? "\u2717" : "";
+    iconEl.textContent = status === "done" ? "\u2713" : status === "failed" ? "\u2717" : status === "skipped" ? "\u2013" : "";
   }
 }
 
@@ -983,14 +983,16 @@ async function handleDownload() {
       }
 
       for (const r of results) {
-        if (r.success) { appendLog(`\u2713 Saved: ${r.filename}`, "success"); totalOk++; }
+        if (r.skipped) { appendLog(`\u2013 ${r.error}: ${r.filename}`, "warn"); }
+        else if (r.success) { appendLog(`\u2713 Saved: ${r.filename}`, "success"); totalOk++; }
         else           { appendLog(`\u2717 Failed: ${r.filename} \u2014 ${r.error}`, "error"); totalFail++; }
       }
       const allOk = results.every((r) => r.success);
       if (qStatusEl)  qStatusEl.textContent  = allOk ? "\u2713" : "\u2717";
       if (itemIconEl) itemIconEl.textContent = allOk ? "\u2713" : "\u2717";
       if (itemBarEl)  itemBarEl.style.width  = "100%";
-      if (itemMsgEl)  itemMsgEl.textContent  = allOk ? "Done" : `Failed \u2014 ${results.filter(r => !r.success).map(r => r.error).join(", ")}`;
+      const allSkipped = results.length > 0 && results.every((r) => r.skipped);
+      if (itemMsgEl)  itemMsgEl.textContent  = allSkipped ? "Skipped \u2014 Dolby Atmos filter" : allOk ? "Done" : `Failed \u2014 ${results.filter(r => !r.success).map(r => r.error).join(", ")}`;
       if (itemRowEl) {
         itemRowEl.classList.remove("dl-item-row--active");
         itemRowEl.classList.add(allOk ? "dl-item-row--done" : "dl-item-row--failed");

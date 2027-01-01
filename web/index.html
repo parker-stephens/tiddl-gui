@@ -424,6 +424,14 @@
               </select>
             </div>
             <div class="field-group">
+              <label class="field-label" for="setting-atmos-filter">Dolby Atmos <span class="tip" tabindex="0" data-tip="Some releases on Tidal are Dolby Atmos only. Tidal sends these as M4A files no matter which quality you pick. Skip leaves out Atmos-only tracks and albums so downloads stay stereo. Allow downloads whatever Tidal sends. Only downloads Atmos and skips stereo tracks.">?</span></label>
+              <select id="setting-atmos-filter" title="Skip=leave out Dolby Atmos-only tracks and albums · Allow=download whatever Tidal sends · Only=download Dolby Atmos only">
+                <option value="skip">Skip Dolby Atmos (stereo only)</option>
+                <option value="allow">Allow Dolby Atmos</option>
+                <option value="only">Only Dolby Atmos</option>
+              </select>
+            </div>
+            <div class="field-group">
               <label class="field-label" for="setting-track-quality">Default Track Quality <span class="tip" tabindex="0" data-tip="Audio quality for downloaded tracks. Low=96 kbps M4A · High=320 kbps M4A · HiFi=16-bit FLAC · Max=up to 24-bit FLAC. Higher tiers require a HiFi or HiFi Plus Tidal subscription.">?</span></label>
               <select id="setting-track-quality" title="Low=96 kbps M4A · High=320 kbps M4A · HiFi=16-bit FLAC · Max=up to 24-bit FLAC. Higher tiers require a HiFi or HiFi Plus Tidal subscription.">
                 <option value="LOW">Low &mdash; 96 kbps .m4a</option>

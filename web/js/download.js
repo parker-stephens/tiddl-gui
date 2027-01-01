@@ -11,7 +11,7 @@
  * on slow connections without hanging indefinitely.
  */
 
-import { proxied, getMetadataEnable, getMetadataCover, getCoverSave, getCoverAllowed, getCoverSize, getMetadataLyrics, getLyricsTimestamps } from "./config.js";
+import { proxied, getMetadataEnable, getMetadataCover, getCoverSave, getCoverAllowed, getCoverSize, getMetadataLyrics, getLyricsTimestamps, getAtmosFilter } from "./config.js";
 import { timedFetch, SEGMENT_TIMEOUT_MS, API_TIMEOUT_MS } from "./http.js";
 import { getTrackStream, getVideoStream, getTrack, getAlbum, getAllAlbumItems, getPlaylist, getAllPlaylistItems, getAllMixItems, getArtistAlbums, getArtistSingles, getTrackLyrics } from "./api.js";
 
@@ -1097,6 +1097,58 @@ function shouldTryAlternatePlaybackMode(err) {
   return /\bassetpresentation\b|\bplaybackmode\b|\bplayback mode\b|\bdrm\b|\bcipher\b/.test(msg);
 }
 
+// ─── Dolby Atmos filter ───────────────────────────────────────────────────
+
+const IMMERSIVE_AUDIO_MODES = ["DOLBY_ATMOS", "SONY_360RA"];
+
+function isImmersiveAudioMode(mode) {
+  return IMMERSIVE_AUDIO_MODES.includes(String(mode || "").toUpperCase());
+}
+
+function atmosFilteredError(message) {
+  const err = new Error(message);
+  err.code = "ATMOS_FILTERED";
+  return err;
+}
+
+function isAtmosFilteredError(err) {
+  return err?.code === "ATMOS_FILTERED";
+}
+
+/**
+ * Check a track's or album's `audioModes` list (from the catalogue metadata)
+ * against the Dolby Atmos filter before requesting any stream.
+ * Throws an ATMOS_FILTERED error when the item cannot satisfy the filter.
+ */
+function assertAudioModesAllowed(audioModes, label = "Track") {
+  if (!Array.isArray(audioModes) || audioModes.length === 0) return;
+  const filter = getAtmosFilter();
+  const hasImmersive = audioModes.some(isImmersiveAudioMode);
+  const hasStereo = audioModes.some((m) => !isImmersiveAudioMode(m));
+  if (filter === "skip" && !hasStereo) {
+    throw atmosFilteredError(`Skipped: ${label} is only available in Dolby Atmos`);
+  }
+  if (filter === "only" && !hasImmersive) {
+    throw atmosFilteredError(`Skipped: ${label} is not available in Dolby Atmos`);
+  }
+}
+
+/**
+ * Check the audio mode Tidal actually returned for a stream against the
+ * Dolby Atmos filter. Throws an ATMOS_FILTERED error when it does not match.
+ */
+function assertStreamAudioModeAllowed(streamInfo) {
+  const mode = streamInfo?.audioMode;
+  if (!mode) return;
+  const filter = getAtmosFilter();
+  if (filter === "skip" && isImmersiveAudioMode(mode)) {
+    throw atmosFilteredError("Skipped: Tidal returned a Dolby Atmos stream");
+  }
+  if (filter === "only" && !isImmersiveAudioMode(mode)) {
+    throw atmosFilteredError("Skipped: Tidal returned a stereo stream");
+  }
+}
+
 function ensureStreamIsDownloadable(parsedManifest) {
   if (parsedManifest.encryptionType && parsedManifest.encryptionType !== "NONE") {
     const err = new Error(
@@ -1219,6 +1271,8 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
   const copyright = track.copyright || "";
   const coverHash = track.album?.cover || null;
 
+  assertAudioModesAllowed(track.audioModes);
+
   let lyrics = null;
   if (getMetadataLyrics()) {
     try {
@@ -1237,6 +1291,7 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
 
   onProgress?.(0, 1, `Getting stream for "${title}"…`);
   const initial = await getTrackStreamWithFallback(trackId, quality, onProgress);
+  assertStreamAudioModeAllowed(initial.streamInfo);
   let streamQuality = initial.quality;
   let segmentStrategy = getSegmentStrategyFromRequestMeta(initial.requestMeta);
   let { urls, extension } = initial.parsedManifest;
@@ -1263,6 +1318,7 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
     const refreshed = await getTrackStreamWithFallback(trackId, streamQuality, onProgress, {
       playbackModes: SEGMENT_RECOVERY_PLAYBACK_MODES,
     });
+    assertStreamAudioModeAllowed(refreshed.streamInfo);
     streamQuality = refreshed.quality;
     segmentStrategy = getSegmentStrategyFromRequestMeta(refreshed.requestMeta);
     const reparsed = refreshed.parsedManifest;
@@ -1279,6 +1335,7 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
         preferDirect: true,
         playbackModes: SEGMENT_RECOVERY_PLAYBACK_MODES,
       });
+      assertStreamAudioModeAllowed(directOnly.streamInfo);
       streamQuality = directOnly.quality;
       segmentStrategy = getSegmentStrategyFromRequestMeta(directOnly.requestMeta);
       const directParsed = directOnly.parsedManifest;
@@ -1297,6 +1354,7 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
           preferDirect: false,
           playbackModes: SEGMENT_RECOVERY_PLAYBACK_MODES,
         });
+        assertStreamAudioModeAllowed(proxyOnly.streamInfo);
         streamQuality = proxyOnly.quality;
         segmentStrategy = "proxy-only";
         const proxyParsed = proxyOnly.parsedManifest;
@@ -1315,7 +1373,7 @@ async function fetchTrackData(trackId, quality, onProgress) {
     try {
       return await fetchTrackDataOnce(trackId, quality, onProgress);
     } catch (err) {
-      if (retry >= TRACK_DOWNLOAD_ALGORITHM_RETRIES) throw err;
+      if (isAtmosFilteredError(err) || retry >= TRACK_DOWNLOAD_ALGORITHM_RETRIES) throw err;
       onProgress?.(
         0,
         1,
@@ -1358,6 +1416,7 @@ export async function downloadTrack(trackId, quality = "HIGH", onProgress, nameS
     triggerDownload(data, filename, extToMime(extension));
     return { filename, success: true };
   } catch (err) {
+    if (isAtmosFilteredError(err)) return { filename: String(trackId), success: true, skipped: true, error: err.message };
     return { filename: String(trackId), success: false, error: err.message };
   }
 }
@@ -1380,6 +1439,13 @@ export async function downloadAlbum(albumId, quality = "HIGH", onProgress, onSub
     const albumArtist = sanitize(rawAlbumArtist);
     const albumYear   = (albumMeta.releaseDate || "").slice(0, 4);
     const folder = `${albumArtist} - ${albumTitle}`;
+
+    try {
+      assertAudioModesAllowed(albumMeta.audioModes, "Album");
+    } catch (err) {
+      if (!isAtmosFilteredError(err)) throw err;
+      return [{ filename: folder, success: true, skipped: true, error: err.message }];
+    }
 
     // Fetch album cover once for all tracks (best-effort)
     const needCover = (getMetadataCover() || (getCoverSave() && getCoverAllowed().includes("album"))) && albumMeta.cover;
@@ -1420,12 +1486,17 @@ export async function downloadAlbum(albumId, quality = "HIGH", onProgress, onSub
         results.push({ filename: fname, success: true });
         onSubItemProgress?.(i, items.length, td.title || track.title, 1, 1, "done");
       } catch (err) {
-        results.push({ filename: track.title || String(track.id), success: false, error: err.message });
-        onSubItemProgress?.(i, items.length, track.title, 0, 1, "failed");
+        if (isAtmosFilteredError(err)) {
+          results.push({ filename: track.title || String(track.id), success: true, skipped: true, error: err.message });
+          onSubItemProgress?.(i, items.length, track.title, 1, 1, "skipped");
+        } else {
+          results.push({ filename: track.title || String(track.id), success: false, error: err.message });
+          onSubItemProgress?.(i, items.length, track.title, 0, 1, "failed");
+        }
       }
     }
 
-    if (albumCover && getCoverSave() && getCoverAllowed().includes("album")) {
+    if (albumCover && zipFiles.length > 0 && getCoverSave() && getCoverAllowed().includes("album")) {
       zipFiles.push({ name: `${folder}/cover.jpg`, data: albumCover });
     }
 
@@ -1503,12 +1574,17 @@ export async function downloadPlaylist(playlistId, quality = "HIGH", onProgress,
         results.push({ filename: fname, success: true });
         onSubItemProgress?.(i, items.length, td.title || track.title, 1, 1, "done");
       } catch (err) {
-        results.push({ filename: track.title || String(track.id), success: false, error: err.message });
-        onSubItemProgress?.(i, items.length, track.title, 0, 1, "failed");
+        if (isAtmosFilteredError(err)) {
+          results.push({ filename: track.title || String(track.id), success: true, skipped: true, error: err.message });
+          onSubItemProgress?.(i, items.length, track.title, 1, 1, "skipped");
+        } else {
+          results.push({ filename: track.title || String(track.id), success: false, error: err.message });
+          onSubItemProgress?.(i, items.length, track.title, 0, 1, "failed");
+        }
       }
     }
 
-    if (playlistCover && getCoverSave() && getCoverAllowed().includes("playlist")) {
+    if (playlistCover && zipFiles.length > 0 && getCoverSave() && getCoverAllowed().includes("playlist")) {
       zipFiles.push({ name: `${folder}/cover.jpg`, data: playlistCover });
     }
 
@@ -1572,8 +1648,13 @@ export async function downloadMix(mixId, quality = "HIGH", onProgress, onSubItem
         results.push({ filename: fname, success: true });
         onSubItemProgress?.(i, items.length, td.title || track.title, 1, 1, "done");
       } catch (err) {
-        results.push({ filename: track.title || String(track.id), success: false, error: err.message });
-        onSubItemProgress?.(i, items.length, track.title, 0, 1, "failed");
+        if (isAtmosFilteredError(err)) {
+          results.push({ filename: track.title || String(track.id), success: true, skipped: true, error: err.message });
+          onSubItemProgress?.(i, items.length, track.title, 1, 1, "skipped");
+        } else {
+          results.push({ filename: track.title || String(track.id), success: false, error: err.message });
+          onSubItemProgress?.(i, items.length, track.title, 0, 1, "failed");
+        }
       }
     }
 
@@ -1657,8 +1738,10 @@ export async function downloadArtistAlbums(artistId, quality = "HIGH", onProgres
         undefined,
         nameSuffix,
       );
-      const allOk = Array.isArray(res) ? res.every((r) => r.success) : res?.success;
-      onSubItemProgress?.(i, all.length, album.title, 1, 1, allOk ? "done" : "failed");
+      const resList = Array.isArray(res) ? res : [res];
+      const allOk = resList.every((r) => r.success);
+      const allSkipped = resList.length > 0 && resList.every((r) => r.skipped);
+      onSubItemProgress?.(i, all.length, album.title, 1, 1, allSkipped ? "skipped" : allOk ? "done" : "failed");
       allResults.push(...(Array.isArray(res) ? res : [res]));
     }
     return allResults;

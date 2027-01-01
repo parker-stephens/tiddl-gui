@@ -33,6 +33,7 @@ import {
   getAdvancedMode, setAdvancedMode,
   getAllQualitiesMode, setAllQualitiesMode,
   getPreferredFormat, setPreferredFormat,
+  getAtmosFilter, setAtmosFilter,
   QUALITY_LABELS, QUALITY_STANDARD,
   getTemplate, setTemplate,
   TEMPLATE_DEFAULTS,
@@ -427,6 +428,7 @@ export function loadSettingsForm() {
   // Rebuild the track quality dropdown first (adds/removes experimental options)
   rebuildSettingsTrackQualityDropdown();
   setVal("setting-preferred-format",  getPreferredFormat());
+  setVal("setting-atmos-filter",      getAtmosFilter());
   setVal("setting-track-quality",    getTrackQuality());
   setVal("setting-video-quality",    getVideoQuality());
   setVal("setting-threads",          getThreadsCount());
@@ -506,6 +508,7 @@ export function saveSettingsForm(appendLog) {
   else       localStorage.removeItem("tiddl_client_secret");
 
   setPreferredFormat(getVal("setting-preferred-format"));
+  setAtmosFilter(getVal("setting-atmos-filter"));
   setTrackQuality(getVal("setting-track-quality"));
   setVideoQuality(getVal("setting-video-quality"));
   setThreadsCount(parseInt(getVal("setting-threads") || "4", 10));
