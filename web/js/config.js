@@ -222,9 +222,10 @@ export function setPreferredFormat(v)  { setSetting("tiddl_preferred_format", v)
 /**
  * Controls immersive (Dolby Atmos / Sony 360) streams, which Tidal serves as
  * M4A regardless of the requested quality tier.
- * "skip"  — skip tracks and releases that only come as Dolby Atmos (default).
+ * "skip"  — use the stereo version of Dolby Atmos tracks and releases,
+ *           skipping them when none exists (default).
  * "allow" — download whatever Tidal returns.
- * "only"  — download only Dolby Atmos streams; skip stereo ones.
+ * "only"  — use the Dolby Atmos version, skipping items without one.
  */
 export function getAtmosFilter()       { return getSetting("tiddl_atmos_filter", "skip"); }
 export function setAtmosFilter(v)      { setSetting("tiddl_atmos_filter", v); }

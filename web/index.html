@@ -424,11 +424,11 @@
               </select>
             </div>
             <div class="field-group">
-              <label class="field-label" for="setting-atmos-filter">Dolby Atmos <span class="tip" tabindex="0" data-tip="Some releases on Tidal are Dolby Atmos only. Tidal sends these as M4A files no matter which quality you pick. Skip leaves out Atmos-only tracks and albums so downloads stay stereo. Allow downloads whatever Tidal sends. Only downloads Atmos and skips stereo tracks.">?</span></label>
-              <select id="setting-atmos-filter" title="Skip=leave out Dolby Atmos-only tracks and albums · Allow=download whatever Tidal sends · Only=download Dolby Atmos only">
-                <option value="skip">Skip Dolby Atmos (stereo only)</option>
+              <label class="field-label" for="setting-atmos-filter">Dolby Atmos <span class="tip" tabindex="0" data-tip="Some releases on Tidal are Dolby Atmos only. Tidal sends these as M4A files no matter which quality you pick. Prefer stereo downloads the stereo version of Atmos tracks and albums instead, and skips them only when no stereo version exists. Allow downloads whatever Tidal sends. Prefer Dolby Atmos does the reverse.">?</span></label>
+              <select id="setting-atmos-filter" title="Prefer stereo=swap Atmos releases for their stereo version · Allow=download whatever Tidal sends · Prefer Atmos=swap stereo releases for their Atmos version">
+                <option value="skip">Prefer stereo (skip Atmos if no stereo version)</option>
                 <option value="allow">Allow Dolby Atmos</option>
-                <option value="only">Only Dolby Atmos</option>
+                <option value="only">Prefer Dolby Atmos (skip if no Atmos version)</option>
               </select>
             </div>
             <div class="field-group">
