@@ -983,8 +983,12 @@ async function handleDownload() {
       }
 
       for (const r of results) {
-        if (r.skipped) { appendLog(`\u2013 ${r.error}: ${r.filename}`, "warn"); }
-        else if (r.success) { appendLog(`\u2713 Saved: ${r.filename}`, "success"); totalOk++; }
+        if (r.info) { appendLog(`\u21b3 ${r.note}: ${r.filename}`, "info"); }
+        else if (r.skipped) { appendLog(`\u2013 ${r.error}: ${r.filename}`, "warn"); }
+        else if (r.success) {
+          appendLog(`\u2713 Saved: ${r.filename}${r.note ? ` (${r.note})` : ""}`, "success");
+          totalOk++;
+        }
         else           { appendLog(`\u2717 Failed: ${r.filename} \u2014 ${r.error}`, "error"); totalFail++; }
       }
       const allOk = results.every((r) => r.success);

@@ -13,7 +13,7 @@
 
 import { proxied, getMetadataEnable, getMetadataCover, getCoverSave, getCoverAllowed, getCoverSize, getMetadataLyrics, getLyricsTimestamps, getAtmosFilter } from "./config.js";
 import { timedFetch, SEGMENT_TIMEOUT_MS, API_TIMEOUT_MS } from "./http.js";
-import { getTrackStream, getVideoStream, getTrack, getAlbum, getAllAlbumItems, getPlaylist, getAllPlaylistItems, getAllMixItems, getArtistAlbums, getArtistSingles, getTrackLyrics } from "./api.js";
+import { getTrackStream, getVideoStream, getTrack, getAlbum, getAllAlbumItems, getPlaylist, getAllPlaylistItems, getAllMixItems, getArtistAlbums, getArtistSingles, getTrackLyrics, search } from "./api.js";
 
 /** Delay (ms) before revoking an object URL after triggering a download. */
 const BLOB_URL_REVOKE_DELAY_MS = 1000;
@@ -1149,6 +1149,124 @@ function assertStreamAudioModeAllowed(streamInfo) {
   }
 }
 
+// ─── Dolby Atmos fallback (stereo / Atmos counterparts) ───────────────────
+
+/**
+ * Tidal publishes Dolby Atmos mixes as separate catalogue entries, and which
+ * mix a track's stream returns depends on the client, not on a request
+ * parameter. So when an item fails the Atmos filter, the fallback is to find
+ * the same release in the wanted mode and download that entry instead.
+ */
+
+/** Lower-case a title and strip Atmos / spatial markers so versions compare equal. */
+function normalizeReleaseTitle(title) {
+  return String(title || "")
+    .toLowerCase()
+    .replace(/[([][^)\]]*\b(?:dolby\s*atmos|atmos|spatial|360\s*ra|360 reality audio|immersive)\b[^)\]]*[)\]]/g, " ")
+    .replace(/\s+-\s+(?:dolby\s*atmos|atmos|spatial)(?:\s+(?:mix|version|edition))?\s*$/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function matchesWantedAudioMode(audioModes, wantImmersive) {
+  if (!Array.isArray(audioModes) || audioModes.length === 0) return !wantImmersive;
+  return wantImmersive
+    ? audioModes.some(isImmersiveAudioMode)
+    : audioModes.some((m) => !isImmersiveAudioMode(m));
+}
+
+/** Prefer candidates that only come in the wanted mode (avoids the same mixed entry). */
+function pureModeBonus(audioModes, wantImmersive) {
+  if (!Array.isArray(audioModes) || audioModes.length === 0) return 0;
+  return audioModes.every((m) => isImmersiveAudioMode(m) === wantImmersive) ? 1 : 0;
+}
+
+function sameArtist(a, b) {
+  const idA = a?.artist?.id ?? a?.artists?.[0]?.id;
+  const idB = b?.artist?.id ?? b?.artists?.[0]?.id;
+  if (idA && idB) return String(idA) === String(idB);
+  const nameA = (a?.artist?.name ?? a?.artists?.[0]?.name ?? "").toLowerCase();
+  const nameB = (b?.artist?.name ?? b?.artists?.[0]?.name ?? "").toLowerCase();
+  return !!nameA && nameA === nameB;
+}
+
+function releaseTitleOf(item) {
+  return normalizeReleaseTitle(item?.version ? `${item.title} ${item.version}` : item?.title);
+}
+
+/**
+ * Find a counterpart of `album` in the wanted audio mode (stereo unless
+ * `wantImmersive`). Searches the catalogue first, then the artist's albums
+ * and singles. Returns the album object, or null.
+ */
+async function findAlbumCounterpart(album, wantImmersive) {
+  const wantedTitle = releaseTitleOf(album);
+  if (!wantedTitle) return null;
+  const candidates = [];
+  const artistName = album.artist?.name || album.artists?.[0]?.name || "";
+  try {
+    const res = await search(`${artistName} ${album.title}`.trim(), 50);
+    candidates.push(...(res?.albums?.items || []));
+  } catch { /* search is best-effort */ }
+  const artistId = album.artist?.id ?? album.artists?.[0]?.id;
+  if (artistId && !candidates.some((c) => isAlbumCounterpart(album, c, wantedTitle, wantImmersive))) {
+    const [albums, singles] = await Promise.all([
+      getArtistAlbums(artistId, 50, 0).catch(() => ({ items: [] })),
+      getArtistSingles(artistId, 50, 0).catch(() => ({ items: [] })),
+    ]);
+    candidates.push(...(albums.items || []), ...(singles.items || []));
+  }
+  const matches = candidates.filter((c) => isAlbumCounterpart(album, c, wantedTitle, wantImmersive));
+  if (matches.length === 0) return null;
+  const score = (c) =>
+    (c.numberOfTracks === album.numberOfTracks ? 4 : 0)
+    + (!!c.explicit === !!album.explicit ? 2 : 0)
+    + pureModeBonus(c.audioModes, wantImmersive);
+  return matches.sort((a, b) => score(b) - score(a))[0];
+}
+
+function isAlbumCounterpart(album, candidate, wantedTitle, wantImmersive) {
+  return candidate
+    && String(candidate.id) !== String(album.id)
+    && matchesWantedAudioMode(candidate.audioModes, wantImmersive)
+    && sameArtist(album, candidate)
+    && releaseTitleOf(candidate) === wantedTitle;
+}
+
+/**
+ * Find a counterpart of `track` in the wanted audio mode. Matches on title
+ * (ignoring Atmos markers), artist and duration, preferring the same ISRC
+ * and album. Returns the track id, or null.
+ */
+async function findTrackCounterpartId(track, wantImmersive) {
+  const wantedTitle = releaseTitleOf(track);
+  if (!wantedTitle) return null;
+  const artistName = track.artist?.name || track.artists?.[0]?.name || "";
+  let items = [];
+  try {
+    const res = await search(`${artistName} ${track.title}`.trim(), 50);
+    items = res?.tracks?.items || [];
+  } catch {
+    return null;
+  }
+  const matches = items.filter((c) =>
+    c
+    && String(c.id) !== String(track.id)
+    && matchesWantedAudioMode(c.audioModes, wantImmersive)
+    && sameArtist(track, c)
+    && releaseTitleOf(c) === wantedTitle
+    && (!track.duration || !c.duration || Math.abs(c.duration - track.duration) <= 5)
+  );
+  if (matches.length === 0) return null;
+  const albumTitle = normalizeReleaseTitle(track.album?.title);
+  const score = (c) =>
+    (track.isrc && c.isrc === track.isrc ? 8 : 0)
+    + (albumTitle && normalizeReleaseTitle(c.album?.title) === albumTitle ? 4 : 0)
+    + (!!c.explicit === !!track.explicit ? 2 : 0)
+    + pureModeBonus(c.audioModes, wantImmersive);
+  return matches.sort((a, b) => score(b) - score(a))[0].id;
+}
+
 function ensureStreamIsDownloadable(parsedManifest) {
   if (parsedManifest.encryptionType && parsedManifest.encryptionType !== "NONE") {
     const err = new Error(
@@ -1271,7 +1389,12 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
   const copyright = track.copyright || "";
   const coverHash = track.album?.cover || null;
 
-  assertAudioModesAllowed(track.audioModes);
+  try {
+    assertAudioModesAllowed(track.audioModes);
+  } catch (err) {
+    err.track = track;
+    throw err;
+  }
 
   let lyrics = null;
   if (getMetadataLyrics()) {
@@ -1291,7 +1414,12 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
 
   onProgress?.(0, 1, `Getting stream for "${title}"…`);
   const initial = await getTrackStreamWithFallback(trackId, quality, onProgress);
-  assertStreamAudioModeAllowed(initial.streamInfo);
+  try {
+    assertStreamAudioModeAllowed(initial.streamInfo);
+  } catch (err) {
+    err.track = track;
+    throw err;
+  }
   let streamQuality = initial.quality;
   let segmentStrategy = getSegmentStrategyFromRequestMeta(initial.requestMeta);
   let { urls, extension } = initial.parsedManifest;
@@ -1368,7 +1496,32 @@ async function fetchTrackDataOnce(trackId, quality, onProgress) {
   return { data, extension, title, artist, rawTitle, rawArtist, trackNumber, discNumber, albumTitle, albumArtist, year, isrc, copyright, coverHash, lyrics };
 }
 
+/**
+ * Fetch a track, and when it fails the Dolby Atmos filter, download its
+ * counterpart in the wanted mode instead (stereo for "skip", Atmos for
+ * "only"). The result's `note` says when a counterpart was used.
+ */
 async function fetchTrackData(trackId, quality, onProgress) {
+  try {
+    return await fetchTrackDataWithRetry(trackId, quality, onProgress);
+  } catch (err) {
+    const filter = getAtmosFilter();
+    if (!isAtmosFilteredError(err) || !err.track || filter === "allow") throw err;
+    const wantImmersive = filter === "only";
+    const modeLabel = wantImmersive ? "Dolby Atmos" : "stereo";
+    onProgress?.(0, 1, `Looking for the ${modeLabel} version…`);
+    const counterpartId = await findTrackCounterpartId(err.track, wantImmersive);
+    if (!counterpartId) {
+      err.message = `${err.message}; no ${modeLabel} version found`;
+      throw err;
+    }
+    onProgress?.(0, 1, `Downloading the ${modeLabel} version (track ${counterpartId})…`);
+    const td = await fetchTrackDataWithRetry(counterpartId, quality, onProgress);
+    return { ...td, note: `Used the ${modeLabel} version (track ${counterpartId})` };
+  }
+}
+
+async function fetchTrackDataWithRetry(trackId, quality, onProgress) {
   for (let retry = 0; retry <= TRACK_DOWNLOAD_ALGORITHM_RETRIES; retry++) {
     try {
       return await fetchTrackDataOnce(trackId, quality, onProgress);
@@ -1394,7 +1547,7 @@ async function fetchTrackData(trackId, quality, onProgress) {
  */
 export async function downloadTrack(trackId, quality = "HIGH", onProgress, nameSuffix = "") {
   try {
-    let { data, extension, title, artist, rawTitle, rawArtist, trackNumber, discNumber, albumTitle, albumArtist, year, isrc, copyright, coverHash, lyrics } = await fetchTrackData(trackId, quality, onProgress);
+    let { data, extension, title, artist, rawTitle, rawArtist, trackNumber, discNumber, albumTitle, albumArtist, year, isrc, copyright, coverHash, lyrics, note } = await fetchTrackData(trackId, quality, onProgress);
 
     if (getMetadataEnable()) {
       data = embedMetadata(data, extension, { title: rawTitle, artist: rawArtist, albumTitle, albumArtist, trackNumber, discNumber, year, isrc, copyright, lyrics });
@@ -1414,7 +1567,7 @@ export async function downloadTrack(trackId, quality = "HIGH", onProgress, nameS
 
     const filename = `${artist} - ${title}${nameSuffix}${extension}`;
     triggerDownload(data, filename, extToMime(extension));
-    return { filename, success: true };
+    return { filename, success: true, note };
   } catch (err) {
     if (isAtmosFilteredError(err)) return { filename: String(trackId), success: true, skipped: true, error: err.message };
     return { filename: String(trackId), success: false, error: err.message };
@@ -1425,7 +1578,7 @@ export async function downloadTrack(trackId, quality = "HIGH", onProgress, nameS
  * Download all tracks in an album as a single ZIP file.
  * ZIP folder structure: `{albumArtist} - {albumTitle}/{track#}. {artist} - {title}.ext`
  */
-export async function downloadAlbum(albumId, quality = "HIGH", onProgress, onSubItemProgress, nameSuffix = "") {
+export async function downloadAlbum(albumId, quality = "HIGH", onProgress, onSubItemProgress, nameSuffix = "", options = {}) {
   try {
     onProgress?.(0, 1, `Fetching album info…`);
     const [albumMeta, allItems] = await Promise.all([
@@ -1444,7 +1597,18 @@ export async function downloadAlbum(albumId, quality = "HIGH", onProgress, onSub
       assertAudioModesAllowed(albumMeta.audioModes, "Album");
     } catch (err) {
       if (!isAtmosFilteredError(err)) throw err;
-      return [{ filename: folder, success: true, skipped: true, error: err.message }];
+      const wantImmersive = getAtmosFilter() === "only";
+      const modeLabel = wantImmersive ? "Dolby Atmos" : "stereo";
+      if (!options.isCounterpart) {
+        onProgress?.(0, 1, `Looking for the ${modeLabel} version of this album…`);
+        const counterpart = await findAlbumCounterpart({ ...albumMeta, id: albumId }, wantImmersive);
+        if (counterpart) {
+          onProgress?.(0, 1, `Downloading the ${modeLabel} version (album ${counterpart.id})…`);
+          const res = await downloadAlbum(counterpart.id, quality, onProgress, onSubItemProgress, nameSuffix, { isCounterpart: true });
+          return [{ filename: folder, success: true, note: `Used the ${modeLabel} version of the album (album ${counterpart.id})`, info: true }, ...res];
+        }
+      }
+      return [{ filename: folder, success: true, skipped: true, error: `${err.message}; no ${modeLabel} version found` }];
     }
 
     // Fetch album cover once for all tracks (best-effort)
@@ -1483,7 +1647,7 @@ export async function downloadAlbum(albumId, quality = "HIGH", onProgress, onSub
         const num = String(td.trackNumber || (i + 1)).padStart(2, "0");
         const fname = `${folder}/${num}. ${td.artist} - ${td.title}${td.extension}`;
         zipFiles.push({ name: fname, data: trackData });
-        results.push({ filename: fname, success: true });
+        results.push({ filename: fname, success: true, note: td.note });
         onSubItemProgress?.(i, items.length, td.title || track.title, 1, 1, "done");
       } catch (err) {
         if (isAtmosFilteredError(err)) {
@@ -1571,7 +1735,7 @@ export async function downloadPlaylist(playlistId, quality = "HIGH", onProgress,
         const num = String(i + 1).padStart(2, "0");
         const fname = `${folder}/${num}. ${td.artist} - ${td.title}${td.extension}`;
         zipFiles.push({ name: fname, data: trackData });
-        results.push({ filename: fname, success: true });
+        results.push({ filename: fname, success: true, note: td.note });
         onSubItemProgress?.(i, items.length, td.title || track.title, 1, 1, "done");
       } catch (err) {
         if (isAtmosFilteredError(err)) {
@@ -1645,7 +1809,7 @@ export async function downloadMix(mixId, quality = "HIGH", onProgress, onSubItem
         const num = String(i + 1).padStart(2, "0");
         const fname = `${folder}/${num}. ${td.artist} - ${td.title}${td.extension}`;
         zipFiles.push({ name: fname, data: trackData });
-        results.push({ filename: fname, success: true });
+        results.push({ filename: fname, success: true, note: td.note });
         onSubItemProgress?.(i, items.length, td.title || track.title, 1, 1, "done");
       } catch (err) {
         if (isAtmosFilteredError(err)) {
